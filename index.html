@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RoulPas</title>
+<meta name="claude:search" content="Compteur de distance en fauteuil roulant, façon podomètre. Suit le trajet au GPS, met de côté les trajets en véhicule, convertit les kilomètres en pas et garde un historique par jour.">
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--txt:#14201c;--mut:#5d6b66;--acc:#0b7a5a;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1513;--card:#19221f;--txt:#e8f0ed;--mut:#9db0a9;--acc:#4fd1a5;--on:#06231a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1513;--card:#19221f;--txt:#e8f0ed;--mut:#9db0a9;--acc:#4fd1a5;--on:#06231a;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;padding:16px;background:var(--bg);color:var(--txt);font:16px system-ui,sans-serif;max-width:480px;margin-inline:auto}
+.c{background:var(--card);border-radius:16px;padding:16px;margin-bottom:12px}
+.big{font-size:3rem;font-weight:700;color:var(--acc)}
+.m{color:var(--mut);font-size:.9rem}
+button{font:inherit;border:1px solid var(--acc);border-radius:12px;padding:12px;background:var(--card);color:var(--txt)}
+button.on{background:var(--acc);color:var(--on)}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#go{width:100%;margin-bottom:12px}
+input{font:inherit;width:5em;background:var(--bg);color:var(--txt);border:1px solid var(--mut);border-radius:8px;padding:6px}
+label{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>RoulPas</h1>
+<div class="c"><div class="m">Aujourd’hui en fauteuil</div><div class="big" id="km">0,00 km</div><div id="pas">0 pas</div><div class="m" id="veh"></div></div>
+<button id="go">Démarrer le suivi</button>
+<div class="c"><div class="g" id="modes"></div><p class="m" id="st" role="status">Suivi arrêté.</p></div>
+<div class="c"><label>Longueur d’un pas (m) <input id="step" type="number" step="0.05" min="0.3" max="1.5"></label><label>Seuil véhicule (km/h) <input id="seuil" type="number" min="6" max="40"></label></div>
+<div class="c"><b>Historique</b><div id="hist" class="m"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+let data={days:{},step:0.75,seuil:15};
+try{Object.assign(data,JSON.parse(localStorage.getItem('roulpas'))||{})}catch(e){}
+const save=()=>{try{localStorage.setItem('roulpas',JSON.stringify(data))}catch(e){}};
+const day=()=>new Date().toLocaleDateString('sv');
+const today=()=>data.days[day()]||(data.days[day()]={f:0,v:0,t:0});
+let mode='auto',watch=null,anchor=null,inVeh=false,slowSince=0,recent=[],lock=null;
+const names={auto:'Auto',f:'Fauteuil',v:'Voiture',t:'Transports'};
+for(const k in names){const b=document.createElement('button');b.textContent=names[k];b.dataset.k=k;b.onclick=()=>{mode=k;inVeh=false;recent=[];paint()};$('modes').append(b)}
+const fmt=m=>(m/1000).toFixed(2).replace('.',',')+' km';
+const steps=m=>Math.round(m/data.step).toLocaleString('fr-FR')+' pas';
+function paint(){
+ const d=data.days[day()]||{f:0,v:0,t:0};
+ $('km').textContent=fmt(d.f);$('pas').textContent=steps(d.f);
+ $('veh').textContent='Voiture : '+fmt(d.v)+' · Transports : '+fmt(d.t);
+ document.querySelectorAll('#modes button').forEach(b=>b.classList.toggle('on',b.dataset.k===mode));
+ $('hist').replaceChildren(...Object.keys(data.days).sort().reverse().slice(0,14).map(k=>{const p=document.createElement('p');p.textContent=k.split('-').reverse().join('/')+' : '+fmt(data.days[k].f)+' ('+steps(data.days[k].f)+')';return p}));
+}
+function dist(a,b){const r=Math.PI/180,x=(b.longitude-a.longitude)*r*Math.cos((a.latitude+b.latitude)*r/2),y=(b.latitude-a.latitude)*r;return Math.hypot(x,y)*6371000}
+function onPos(p){
+ const c=p.coords,t=p.timestamp;
+ if(c.accuracy>25){$('st').textContent='Signal GPS faible ('+Math.round(c.accuracy)+' m), j’attends.';return}
+ const cur={latitude:c.latitude,longitude:c.longitude,t};
+ if(!anchor){anchor=cur;return}
+ const m=dist(anchor,cur),s=(t-anchor.t)/1000;
+ if(s<=0)return;
+ if(s>60){anchor=cur;recent=[];return}
+ const moved=m>=Math.max(5,c.accuracy*0.6);
+ const kmh=c.speed!=null?c.speed*3.6:(moved?m/s*3.6:0);
+ if(kmh>150){anchor=cur;return}
+ const d=today();
+ if(mode==='auto'){
+  if(kmh>data.seuil){
+   if(!inVeh){recent.filter(r=>t-r.t<45000).forEach(r=>{d.f-=r.m;d.v+=r.m});recent=[];inVeh=true}
+   slowSince=0;
+  }else if(inVeh){
+   if(kmh<2){slowSince=slowSince||t;if(t-slowSince>180000)inVeh=false}else slowSince=0;
+  }
+ }
+ const k=mode==='auto'?(inVeh?'v':'f'):mode;
+ if(moved){d[k]+=m;if(mode==='auto'&&k==='f'){recent.push({m,t});recent=recent.filter(r=>t-r.t<45000)}anchor=cur;save();paint()}
+ $('st').textContent='Détecté : '+names[k]+' · '+Math.round(kmh)+' km/h · précision '+Math.round(c.accuracy)+' m';
+}
+async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+function stop(msg){if(watch!=null)navigator.geolocation.clearWatch(watch);watch=null;anchor=null;recent=[];inVeh=false;if(lock)lock.release().catch(()=>{});$('go').textContent='Démarrer le suivi';$('st').textContent=msg}
+$('go').onclick=()=>{
+ if(watch!=null)return stop('Suivi arrêté.');
+ if(!navigator.geolocation)return stop('GPS indisponible ici.');
+ $('st').textContent='Recherche du GPS…';$('go').textContent='Arrêter';wake();
+ watch=navigator.geolocation.watchPosition(onPos,e=>{if(e.code===1)stop('Localisation refusée ou bloquée par ce navigateur.');else $('st').textContent='GPS indisponible pour le moment.'},{enableHighAccuracy:true,maximumAge:0,timeout:20000});
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&watch!=null)wake()});
+for(const k of ['step','seuil']){$(k).value=data[k];$(k).onchange=e=>{const v=+e.target.value;if(v>0){data[k]=v;save();paint()}else e.target.value=data[k]}}
+paint();
+</script>
+</body>
+</html>
